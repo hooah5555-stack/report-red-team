@@ -4,7 +4,8 @@
 import ast, json, operator, re, sys
 from html import escape
 
-WEIGHTS = {"결론 명확성": 20, "근거의 힘": 25, "숫자 정합성": 20, "반론과 리스크": 20, "실행 가능성": 15}
+CRITICS = {"블랙": "사업 가치와 결론", "레드": "논리와 반론", "블루": "숫자와 근거", "실버": "현장 실행 가능성", "골드": "상대와 의사결정"}
+PASS, FLOOR = 9.5, 9  # 제출 가능에 필요한 평점 / 비평가별 최저점
 SEVERITY = ("치명", "중요", "경미")
 KINDS = {"확정": "불일치", "가정": "가정 적용 시 다름", "단위": "단위 오류"}
 OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
@@ -26,8 +27,8 @@ def validate(src, d):
     errors, text = [], squash(src)
     for key in ("title", "reader", "decision", "summary"):
         if not d.get(key): errors.append(f"{key}: 비어 있음")
-    if set(d.get("scores", {})) != set(WEIGHTS):
-        errors.append("scores: 다섯 항목이 정확히 있어야 함")
+    if set(d.get("scores", {})) != set(CRITICS):
+        errors.append("scores: 블랙·레드·블루·실버·골드가 모두 있어야 함")
     else:
         for k, v in d["scores"].items():
             if not (isinstance(v, list) and len(v) == 2 and isinstance(v[0], (int, float)) and 0 <= v[0] <= 10 and v[1]):
@@ -42,6 +43,7 @@ def validate(src, d):
         errors.append("rewrite: 지적이 있으면 교체 문구(text, note)가 필요")
     for i, f in enumerate(d.get("findings", []), 1):
         if f.get("severity") not in SEVERITY: errors.append(f"findings {i}번: 심각도는 치명·중요·경미")
+        if f.get("critic") not in CRITICS: errors.append(f"findings {i}번: critic은 블랙·레드·블루·실버·골드")
         for k in ("title", "action", "problem", "fix"):
             if not f.get(k): errors.append(f"findings {i}번: {k} 없음")
     for i, c in enumerate(d.get("claims", []), 1):
@@ -59,18 +61,20 @@ def validate(src, d):
         except (ValueError, SyntaxError, ZeroDivisionError, KeyError, TypeError) as e: errors.append(f"tipping {i}번: 계산 불가 ({e})")
     if not errors:
         vals = {k: v[0] for k, v in d["scores"].items()}
-        if wrong(d) and vals["숫자 정합성"] >= 9:
-            errors.append("숫자 불일치가 있는데 숫자 정합성이 9점 이상")
-        if any(f["severity"] == "치명" for f in d.get("findings", [])) and min(vals.values()) >= 8:
-            errors.append("치명 지적이 있는데 모든 항목이 8점 이상")
+        if wrong(d) and vals["블루"] >= FLOOR: errors.append("숫자 불일치가 있는데 블루가 9점 이상")
+        for i, f in enumerate(d.get("findings", []), 1):
+            if f["severity"] != "경미" and vals[f["critic"]] >= FLOOR:
+                errors.append(f"findings {i}번: {f['critic']}이(가) {f['severity']} 지적을 내고 9점 이상을 줌")
     for sec, lo, hi in (("findings", 0, 8), ("claims", 3, 6), ("questions", 5, 5), ("premortem", 3, 3)):
         if not lo <= len(d.get(sec, [])) <= hi: errors.append(f"{sec}: {lo}~{hi}개여야 함 (현재 {len(d.get(sec, []))}개)")
     return errors
 
 def judge(d):
-    score = round(sum(d["scores"][k][0] * w for k, w in WEIGHTS.items()) / 100 + 1e-9, 1)
+    vals = [d["scores"][k][0] for k in CRITICS]
+    score = int(sum(vals) / len(vals) * 10 + 1e-9) / 10  # 내림: 9.46점이 9.5점으로 보이지 않게 한다
     fatal = sum(f["severity"] == "치명" for f in d.get("findings", []))
-    if score >= 8 and fatal == 0: return score, fatal, "제출 가능", "go"
+    major = sum(f["severity"] == "중요" for f in d.get("findings", []))
+    if score >= PASS and min(vals) >= FLOOR and not fatal and not major: return score, fatal, "제출 가능", "go"
     if score >= 6 and fatal <= 2: return score, fatal, "수정 후 제출", "fix"
     return score, fatal, "재작성 권고", "stop"
 
@@ -84,7 +88,7 @@ p{margin:0 0 8px}.meta{color:var(--sub);font-size:14px}.verdict{display:flex;gap
 .num{font-size:48px;font-weight:700;line-height:1;white-space:nowrap}.num small{font-size:16px;color:var(--sub);font-weight:400}
 .label{font-size:22px;font-weight:700}.go{color:var(--green)}.fix{color:var(--amber)}.stop{color:var(--red)}
 .bar{display:grid;grid-template-columns:120px 1fr 40px;gap:4px 12px;align-items:center;margin-bottom:14px}.track{height:8px;background:#e6eaef}.track i{display:block;height:100%;background:var(--ink)}
-.bar b:last-of-type{text-align:right}.bar span{grid-column:2/4;color:var(--sub);font-size:14px}
+.bar>b:last-of-type{text-align:right}.bar span{grid-column:2/4;color:var(--sub);font-size:14px}
 .finding{padding:20px 0;border-bottom:1px solid var(--line);break-inside:avoid}.tag{font-size:13px;font-weight:700;margin-right:8px}.치명{color:var(--red)}.중요{color:var(--amber)}.경미{color:var(--sub)}
 blockquote{margin:8px 0;padding:8px 14px;background:var(--bg);color:var(--sub);font-size:15px}blockquote.copy{color:var(--ink);font-size:16px;padding:16px 20px}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:15px}th,td{text-align:left;vertical-align:top;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}th{font-size:13px;color:var(--sub);white-space:nowrap}
@@ -108,15 +112,15 @@ def render(d):
         h.append(f"<h2>붙여넣을 교체 문구</h2><blockquote class=copy>{e(d['rewrite']['text'])}</blockquote><p class=meta>{e(d['rewrite']['note'])}</p>")
     if d.get("strengths"):
         h.append("<h2>그대로 둘 강점</h2>" + "".join(f"<blockquote>{e(s['quote'])}</blockquote><p>{e(s['note'])}</p>" for s in d["strengths"]))
-    h.append("<h2>항목별 점수</h2>")
-    for k, w in WEIGHTS.items():
+    h.append(f"<h2>비평가별 점수</h2><p class=meta>제출 가능 기준: 평점 {PASS} 이상, 모든 비평가 {FLOOR}점 이상, 치명·중요 지적 0건</p>")
+    for k, w in CRITICS.items():
         s, why = d["scores"][k]
-        h.append(f"<div class=bar><b>{k}</b><div class=track><i style='width:{s*10}%'></i></div><b>{s}</b><span>{e(why)} (비중 {w}%)</span></div>")
+        h.append(f"<div class=bar><b>{k}</b><div class=track><i style='width:{s*10}%'></i></div><b>{s}</b><span><b>{w}</b> {e(why)}</span></div>")
     h.append(f"<h2>지적과 수정안 {len(F)}건</h2>")
     for f in F:
         qs = f.get("quote") or []
         q = "".join(f"<blockquote>{e(x)}</blockquote>" for x in (qs if isinstance(qs, list) else [qs]))
-        h.append(f"<div class=finding><h3><span class='tag {f['severity']}'>{f['severity']}</span>{e(f['title'])}</h3>{q}<p>{e(f['problem'])}</p><p><b>수정안</b> {e(f['fix'])}</p></div>")
+        h.append(f"<div class=finding><h3><span class='tag {f['severity']}'>{f['severity']}</span>{e(f['title'])}</h3><p class=meta>{f['critic']}: {CRITICS[f['critic']]}</p>{q}<p>{e(f['problem'])}</p><p><b>수정안</b> {e(f['fix'])}</p></div>")
     if d.get("numbers"):
         h.append("<h2>숫자 재계산</h2>" + table(("항목", "문서", "재계산", "식", "결과"), [
             (e(n["label"]), f"<span class=nowrap>{n['stated']:g}{e(n.get('unit',''))}</span>", f"<span class=nowrap>{round(n['actual'],1):g}{e(n.get('unit',''))}</span>", e(n["expr"]),
@@ -142,7 +146,7 @@ def main(src, js, out):
     with open(out, "w", encoding="utf-8") as f: f.write(render(d))
     s, fatal, label, _ = judge(d)
     bad = wrong(d)
-    print(f"검증 통과: {s}점, {label}, 치명 {fatal}건, 숫자 불일치 {bad}건 → {out}")
+    print(f"검증 통과: 평점 {s}점, {label}, 치명 {fatal}건, 숫자 불일치 {bad}건 → {out}")
 
 if __name__ == "__main__":
     if len(sys.argv) != 4: sys.exit(__doc__)
